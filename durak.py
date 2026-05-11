@@ -1,6 +1,6 @@
 """
 durak.py — Игра в Дурака (подкидной и переводной).
-Запуск: py -3.12 C:\jarvis\durak.py
+Запуск: py -3.12 C:\\jarvis\\durak.py
 Или из Jarvis: "сыграем в дурака"
 """
 
@@ -62,6 +62,7 @@ FONT_LG  = ("Consolas", 13, "bold")
 class DurakGame:
     def __init__(self, deck_size=36, mode="подкидной"):
         self.deck_size = deck_size
+        self.defender_initial_cards = 0    # сколько карт было у защищающегося в начале защиты
         self.mode = mode
         self.ranks = RANKS if deck_size == 36 else (RANKS_24 if deck_size == 24 else RANKS_52)
         self.deck: list[Card] = make_deck(deck_size)
@@ -122,6 +123,11 @@ class DurakGame:
     def player_attack(self, card: Card) -> str:
         if self.stage != "attack" or self.attacker != "player":
             return "Сейчас не ваш ход атаки."
+        # Запоминаем число карт ИИ, если это первая атака
+        if not self.table:
+            self.defender_initial_cards = len(self.ai_hand)
+        if len(self.table) >= self.defender_initial_cards:
+            return "Нельзя подкинуть больше карт, чем у противника в начале защиты."
         if not self.can_attack_with(card):
             return "Нельзя подкинуть эту карту."
         self.player_hand.remove(card)
@@ -147,10 +153,12 @@ class DurakGame:
         # Transfer?
         if self.can_transfer(defense):
             self.player_hand.remove(defense)
-            self.table = [(defense, None)]
-            self.attacker = "ai"
-            self.stage = "defend"
-            self.message = f"Вы перевели {defense}. ИИ отбивается..."
+            # Исходная атака остаётся на столе, добавляем новую карту как атаку
+            self.table.append((defense, None))
+            self.attacker = "player"          # атакующий не меняется (ИИ)
+            self.stage = "defend"         # защищается ИИ
+            self.defender_initial_cards = len(self.ai_hand)
+            self.message = f"Вы перевели {defense}. ИИ отбивается от двух карт."
             return ""
 
         if not self.can_defend(attack, defense):
@@ -196,15 +204,30 @@ class DurakGame:
         return ""
 
     def ai_turn(self) -> str:
-        """ИИ делает ход."""
         if self.stage == "attack" and self.attacker == "ai":
             return self._ai_attack()
-        elif self.stage == "defend" and self.attacker == "player":
-            return self._ai_defend()
+        elif self.stage == "defend":
+            # ИИ защищается, когда защита от игрока (attacker == player) или после перевода (attacker == ai)
+            if self.attacker == "player" or self.attacker == "ai":
+                return self._ai_defend()
         return ""
 
     def _ai_attack(self) -> str:
+        if not self.table:
+            self.defender_initial_cards = len(self.player_hand)
         candidates = [c for c in self.ai_hand if self.can_attack_with(c)]
+        if len(self.table) >= self.defender_initial_cards:
+            # Завершить атаку
+            if self.table:
+                all_cards = [c for pair in self.table for c in pair if c]
+                self.discard.extend(all_cards)
+                self.table = []
+            self.attacker = "player"
+            self.stage = "attack"
+            self._refill()
+            self._check_win()
+            self.message = "ИИ закончил атаку. Ваш ход."
+            return ""
         if not candidates:
             # Закончить атаку
             if self.table:
@@ -217,7 +240,6 @@ class DurakGame:
             self._check_win()
             self.message = "ИИ закончил атаку. Ваш ход."
             return ""
-        # ИИ атакует наименьшей картой
         card = min(candidates, key=lambda c: (
             0 if c.suit != self.trump_suit else 1,
             c.value(self.ranks)
@@ -229,36 +251,54 @@ class DurakGame:
         return ""
 
     def _ai_defend(self) -> str:
-        # Find undefended
-        for i, (atk, dfn) in enumerate(self.table):
+        # 1. Попытка перевода (только в переводном режиме и если одна атака не отбита)
+        if (self.mode == "переводной"
+            and len(self.table) == 1
+            and self.table[0][1] is None):
+            atk = self.table[0][0]
+            transfer_candidates = [c for c in self.ai_hand if c.rank == atk.rank]
+            if transfer_candidates:
+                transfer_card = min(transfer_candidates, key=lambda c: c.value(self.ranks))
+                self.ai_hand.remove(transfer_card)
+                self.table.append((transfer_card, None))
+                self.attacker = "ai"       # ИИ становится атакующим
+                self.stage = "defend"      # игрок будет защищаться
+                self.defender_initial_cards = len(self.player_hand)  # запомнили карты игрока
+                self.message = f"ИИ перевёл {transfer_card}. Отбивайтесь!"
+                return ""
+
+        # 2. Обычная защита (если перевод не сделан или невозможен)
+        for i in range(len(self.table)):
+            atk, dfn = self.table[i]
             if dfn is None:
-                # Find best defense
+                # Ищем карты для защиты от этой атаки
                 defenders = [
                     c for c in self.ai_hand if self.can_defend(atk, c)
                 ]
                 if not defenders:
-                    # ИИ берёт
+                    # Нечем отбить – ИИ забирает все карты со стола
                     all_cards = [c for pair in self.table for c in pair if c]
                     self.ai_hand.extend(all_cards)
                     self.table = []
                     self.stage = "attack"
+                    # атакующим остаётся тот, кто атаковал (после перевода это player)
+                    self.attacker = "player" if self.attacker == "player" else "ai"
                     self._refill()
                     self._check_win()
                     self.message = "ИИ взял карты. Атакуйте снова!"
                     return ""
-                # Defend with minimum
+                # Выбираем самую слабую подходящую карту
                 defense = min(defenders, key=lambda c: (
                     0 if c.suit != self.trump_suit else 1,
                     c.value(self.ranks)
                 ))
                 self.ai_hand.remove(defense)
                 self.table[i] = (atk, defense)
-                break
 
+        # После цикла: если все атаки отбиты
         if all(d is not None for _, d in self.table):
             self.stage = "attack"
-            self.attacker = "ai"
-            self.message = "ИИ отбился! ИИ продолжает атаку."
+            self.message = "Отбились! ИИ может подкинуть."
         return ""
 
     def _refill(self):
@@ -286,6 +326,7 @@ class DurakApp:
         self.game: Optional[DurakGame] = None
         self.selected_card: Optional[Card] = None
         self._build_menu()
+        self._player_card_widgets = []  # список кортежей (frame, btn)
 
     def _build_menu(self):
         self._clear()
@@ -322,36 +363,64 @@ class DurakApp:
         self.game = DurakGame(self._deck_size.get(), self._mode.get())
         self._build_table()
         if self.game.attacker == "ai":
-            self.root.after(800, self._ai_move)
+            self.root.after(100, self._ai_move)  # небольшая пауза
+        else:
+            self._render()  # отрисовать карты и кнопки, если ходит игрок
 
     def _build_table(self):
         self._clear()
-        # Top: AI hand
+
+        # AI hand (сохранённые виджеты)
         self._ai_frame = tk.Frame(self.root, bg=BG, pady=8)
         self._ai_frame.pack(fill="x")
+        self._ai_label = tk.Label(self._ai_frame, text="", font=FONT, fg=DIM, bg=BG)
+        self._ai_label.pack(side="left", padx=10)
+        self._ai_card_frames = []  # сюда сохраним рамки рубашек ИИ
+        self._deck_label = tk.Label(self._ai_frame, text="", font=FONT_SM, fg=DIM, bg=BG)
+        self._deck_label.pack(side="right", padx=10)
 
         # Info bar
         self._info_frame = tk.Frame(self.root, bg=BG_TABLE, pady=6)
         self._info_frame.pack(fill="x")
+        self._info_attacker = tk.Label(self._info_frame, text="", font=FONT_SM, fg=ACCENT, bg=BG_TABLE)
+        self._info_attacker.pack(side="left", padx=10)
+        self._info_mode = tk.Label(self._info_frame, text="", font=FONT_SM, fg=DIM, bg=BG_TABLE)
+        self._info_mode.pack(side="left", padx=10)
 
         # Table area
         self._table_frame = tk.Frame(self.root, bg=BG_TABLE, height=160)
         self._table_frame.pack(fill="x", padx=8, pady=4)
         self._table_frame.pack_propagate(False)
+        self._table_pairs = []  # (pair_frame, attack_widget, defend_widget)
 
         # Action buttons
         self._btn_frame = tk.Frame(self.root, bg=BG, pady=6)
         self._btn_frame.pack(fill="x")
-
+        self._done_btn = tk.Button(self._btn_frame, text="✓ Бито", font=FONT,
+                                   fg=BG, bg=GREEN, bd=0, padx=14, pady=4,
+                                   cursor="hand2", command=self._done_attack)
+        self._take_btn = tk.Button(self._btn_frame, text="✗ Взять", font=FONT,
+                                   fg=BG, bg=RED, bd=0, padx=14, pady=4,
+                                   cursor="hand2", command=self._take_cards)
+        self._menu_btn = tk.Button(self._btn_frame, text="☰ Меню", font=FONT_SM,
+                                   fg=DIM, bg=BG, bd=0, padx=10, pady=4,
+                                   cursor="hand2", command=self._build_menu)
+        # Кнопки будут упакованы динамически в _render
+        self._done_btn.pack(side="left", padx=8)
+        self._take_btn.pack(side="left", padx=8)
+        self._menu_btn.pack(side="right", padx=8)
         # Player hand
         self._hand_frame = tk.Frame(self.root, bg=BG, pady=8)
         self._hand_frame.pack(fill="x")
+        self._hand_label = tk.Label(self._hand_frame, text="Ваши карты:", font=FONT_SM, fg=DIM, bg=BG)
+        self._hand_label.pack(side="left", padx=8)
+        self._player_card_widgets.clear()
 
         # Message
-        self._msg_label = tk.Label(self.root, text="", font=FONT,
-                                    fg=ACCENT, bg=BG, wraplength=860)
+        self._msg_label = tk.Label(self.root, text="", font=FONT, fg=ACCENT, bg=BG, wraplength=860)
         self._msg_label.pack(pady=4)
 
+        # Первоначальная отрисовка
         self._render()
 
     def _render(self):
@@ -359,70 +428,134 @@ class DurakApp:
             return
         g = self.game
 
-        # AI hand
-        for w in self._ai_frame.winfo_children(): w.destroy()
-        tk.Label(self._ai_frame, text=f"ИИ: {len(g.ai_hand)} карт",
-                 font=FONT, fg=DIM, bg=BG).pack(side="left", padx=10)
-        for _ in g.ai_hand:
-            self._card_widget(self._ai_frame, "?", "#1a2a3a", face_down=True).pack(side="left", padx=2)
-        # Deck count
-        tk.Label(self._ai_frame,
-                 text=f"Колода: {len(g.deck)} | Козырь: {g.trump_card}",
-                 font=FONT_SM, fg=DIM, bg=BG).pack(side="right", padx=10)
+        # --- AI hand ---
+        self._ai_label.config(text=f"ИИ: {len(g.ai_hand)} карт")
+        # Обновим рубашки: если количество изменилось
+        if len(self._ai_card_frames) != len(g.ai_hand):
+            for f in self._ai_card_frames:
+                f.destroy()
+            self._ai_card_frames.clear()
+            for _ in g.ai_hand:
+                frame = self._card_widget(self._ai_frame, "?", "#1a2a3a", face_down=True)
+                frame.pack(side="left", padx=2)
+                self._ai_card_frames.append(frame)
+        self._deck_label.config(text=f"Колода: {len(g.deck)} | Козырь: {g.trump_card}")
 
-        # Info
-        for w in self._info_frame.winfo_children(): w.destroy()
+        # --- Info ---
         attacker_str = "Вы атакуете" if g.attacker == "player" else "ИИ атакует"
-        tk.Label(self._info_frame, text=attacker_str, font=FONT_SM,
-                 fg=ACCENT, bg=BG_TABLE).pack(side="left", padx=10)
-        tk.Label(self._info_frame, text=f"Режим: {g.mode}",
-                 font=FONT_SM, fg=DIM, bg=BG_TABLE).pack(side="left", padx=10)
+        self._info_attacker.config(text=attacker_str)
+        self._info_mode.config(text=f"Режим: {g.mode}")
 
-        # Table
-        for w in self._table_frame.winfo_children(): w.destroy()
-        for atk, dfn in g.table:
-            pair_frame = tk.Frame(self._table_frame, bg=BG_TABLE)
-            pair_frame.pack(side="left", padx=6, pady=8)
-            self._card_widget(pair_frame, str(atk), SUIT_COLORS[atk.suit]).pack()
-            if dfn:
-                self._card_widget(pair_frame, str(dfn), SUIT_COLORS[dfn.suit]).pack(pady=(2,0))
+        # --- Table (обновление без мигания) ---
+        if len(self._table_pairs) != len(g.table):
+            # Количество пар изменилось – пересоздаём все
+            for pf, _, _ in self._table_pairs:
+                pf.destroy()
+            self._table_pairs.clear()
+            for atk, dfn in g.table:
+                pair_frame = tk.Frame(self._table_frame, bg=BG_TABLE)
+                pair_frame.pack(side="left", padx=6, pady=8)
+                atk_w = self._card_widget(pair_frame, str(atk), SUIT_COLORS[atk.suit])
+                atk_w.pack()
+                dfn_w = None
+                if dfn:
+                    dfn_w = self._card_widget(pair_frame, str(dfn), SUIT_COLORS[dfn.suit])
+                    dfn_w.pack(pady=(2,0))
+                else:
+                    q = tk.Label(pair_frame, text="  ?  ", font=FONT_SM, fg=DIM, bg=BG_TABLE)
+                    q.pack()
+                    dfn_w = q
+                self._table_pairs.append((pair_frame, atk_w, dfn_w))
+        else:
+            # Проверяем, не изменился ли тип виджета защиты (был "?", стала карта или наоборот)
+            need_full_rebuild = False
+            for idx, (atk, dfn) in enumerate(g.table):
+                pf, atk_w, dfn_w = self._table_pairs[idx]
+                if dfn and not isinstance(dfn_w, tk.Frame):
+                    need_full_rebuild = True
+                    break
+                if not dfn and isinstance(dfn_w, tk.Frame):
+                    need_full_rebuild = True
+                    break
+            if need_full_rebuild:
+                for pf, _, _ in self._table_pairs:
+                    pf.destroy()
+                self._table_pairs.clear()
+                for atk, dfn in g.table:
+                    pair_frame = tk.Frame(self._table_frame, bg=BG_TABLE)
+                    pair_frame.pack(side="left", padx=6, pady=8)
+                    atk_w = self._card_widget(pair_frame, str(atk), SUIT_COLORS[atk.suit])
+                    atk_w.pack()
+                    dfn_w = None
+                    if dfn:
+                        dfn_w = self._card_widget(pair_frame, str(dfn), SUIT_COLORS[dfn.suit])
+                        dfn_w.pack(pady=(2,0))
+                    else:
+                        q = tk.Label(pair_frame, text="  ?  ", font=FONT_SM, fg=DIM, bg=BG_TABLE)
+                        q.pack()
+                        dfn_w = q
+                    self._table_pairs.append((pair_frame, atk_w, dfn_w))
             else:
-                tk.Label(pair_frame, text="  ?  ", font=FONT_SM,
-                         fg=DIM, bg=BG_TABLE).pack()
+                # Просто обновляем текст на существующих виджетах
+                for idx, (atk, dfn) in enumerate(g.table):
+                    pf, atk_w, dfn_w = self._table_pairs[idx]
+                    # Атакующая карта
+                    if isinstance(atk_w, tk.Frame):
+                        inner = atk_w.winfo_children()[0]
+                        inner.configure(text=str(atk), fg=SUIT_COLORS[atk.suit])
+                    # Защита
+                    if dfn:
+                        if isinstance(dfn_w, tk.Frame):
+                            inner = dfn_w.winfo_children()[0]
+                            inner.configure(text=str(dfn), fg=SUIT_COLORS[dfn.suit])
+                    else:
+                        if isinstance(dfn_w, tk.Label):
+                            dfn_w.configure(text="  ?  ")
 
-        # Buttons
-        for w in self._btn_frame.winfo_children(): w.destroy()
+        # --- Buttons (без скрытия) ---
+        # Кнопка "Бито" активна, когда ход игрока, стадия атаки и есть стол
         if g.attacker == "player" and g.stage == "attack" and g.table:
-            tk.Button(self._btn_frame, text="✓ Бито", font=FONT,
-                      fg=BG, bg=GREEN, bd=0, padx=14, pady=4,
-                      cursor="hand2", command=self._done_attack).pack(side="left", padx=8)
+            self._done_btn.configure(state=tk.NORMAL, bg=GREEN, fg=BG)
+        else:
+            self._done_btn.configure(state=tk.DISABLED, bg="#2a3a4a", fg=DIM)
+        # Кнопка "Взять" активна, когда защита игрока
         if g.attacker == "ai" and g.stage == "defend":
-            tk.Button(self._btn_frame, text="✗ Взять", font=FONT,
-                      fg=BG, bg=RED, bd=0, padx=14, pady=4,
-                      cursor="hand2", command=self._take_cards).pack(side="left", padx=8)
-        tk.Button(self._btn_frame, text="☰ Меню", font=FONT_SM,
-                  fg=DIM, bg=BG, bd=0, padx=10, pady=4,
-                  cursor="hand2", command=self._build_menu).pack(side="right", padx=8)
+            self._take_btn.configure(state=tk.NORMAL, bg=RED, fg=BG)
+        else:
+            self._take_btn.configure(state=tk.DISABLED, bg="#2a3a4a", fg=DIM)
+        # Кнопка "Меню" всегда активна
 
-        # Player hand
-        for w in self._hand_frame.winfo_children(): w.destroy()
-        tk.Label(self._hand_frame, text="Ваши карты:", font=FONT_SM,
-                 fg=DIM, bg=BG).pack(side="left", padx=8)
-        for card in sorted(g.player_hand, key=lambda c: (
+        # --- Player hand (оптимизировано, как вы сделали) ---
+        sorted_hand = sorted(g.player_hand, key=lambda c: (
             0 if c.suit != g.trump_suit else 1, c.value(g.ranks)
-        )):
-            selected = card == self.selected_card
-            btn = self._card_widget(
-                self._hand_frame, str(card), SUIT_COLORS[card.suit],
-                selected=selected, clickable=True
-            )
-            btn.config(command=lambda c=card: self._select_card(c))
-            btn.pack(side="left", padx=3)
+        ))
+        if len(sorted_hand) != len(self._player_card_widgets):
+            # Удаляем старые
+            for f, _, _ in self._player_card_widgets:
+                f.destroy()
+            self._player_card_widgets.clear()
+            for card in sorted_hand:
+                selected = card == self.selected_card
+                frame = self._card_widget(self._hand_frame, str(card), SUIT_COLORS[card.suit],
+                                          selected=selected, clickable=True)
+                inner_btn = frame.winfo_children()[0]
+                inner_btn.bind("<Button-1>", lambda e, c=card: self._select_card(c))
+                frame.pack(side="left", padx=3)
+                self._player_card_widgets.append((frame, inner_btn, card))
+        else:
+            for i, card in enumerate(sorted_hand):
+                frame, btn, _ = self._player_card_widgets[i]
+                selected = (card == self.selected_card)
+                frame.configure(bg=ACCENT if selected else BORDER)
+                btn.configure(text=str(card), fg=SUIT_COLORS[card.suit])
+                btn.unbind("<Button-1>")
+                btn.bind("<Button-1>", lambda e, c=card: self._select_card(c))
+                self._player_card_widgets[i] = (frame, btn, card)
 
-        # Message
+        # --- Message ---
         self._msg_label.config(text=g.message)
 
-        # Check win
+        # --- Win ---
         if g.winner:
             win_msg = "🎉 Вы победили! ИИ — дурак!" if g.winner=="player" else "😅 ИИ победил. Вы — дурак!"
             self._msg_label.config(text=win_msg, fg=GREEN if g.winner=="player" else RED)
@@ -444,10 +577,12 @@ class DurakApp:
         return f
 
     def _select_card(self, card: Card):
+
         if not self.game or self.game.stage == "done":
             return
         g = self.game
-
+        print(f"Clicked {card}, attacker={g.attacker}, stage={g.stage}")
+        # ---- Атака игрока ----
         if g.attacker == "player" and g.stage == "attack":
             err = g.player_attack(card)
             if err:
@@ -455,27 +590,36 @@ class DurakApp:
                 return
             self.selected_card = None
             self._render()
-            # AI defends
+            # Важно: после player_attack стадия должна стать "defend" и attacker = "ai"
+            # После атаки игрока ход всегда переходит к ИИ для защиты
             self.root.after(800, self._ai_move)
+            # Иначе (если игра окончена) ничего не делаем
 
+        # ---- Защита игрока (выбор карты) ----
         elif g.attacker == "ai" and g.stage == "defend":
+            # Первый клик – выбор карты, второй – отмена выбора
             if self.selected_card == card:
                 self.selected_card = None
                 self._render()
-            else:
-                self.selected_card = card
+                return
+            # Выбираем карту и сразу пробуем защититься
+            self.selected_card = card
+            self._render()
+            err = g.player_defend(card)
+            if err:
+                self._msg_label.config(text=err, fg=RED)
+                self.selected_card = None
                 self._render()
-                # Try to defend
-                err = g.player_defend(card)
-                if err:
-                    self._msg_label.config(text=err, fg=RED)
-                    self.selected_card = None
-                    self._render()
-                else:
-                    self.selected_card = None
-                    self._render()
-                    if g.stage == "attack" and g.attacker == "ai":
-                        self.root.after(800, self._ai_move)
+            else:
+                self.selected_card = None
+                self._render()
+                # После успешной защиты ход может перейти обратно к ИИ
+                # Если после защиты ход снова у ИИ (атака или защита через перевод)
+                if g.attacker == "ai" and g.stage == "attack":
+                    self.root.after(800, self._ai_move)
+                elif g.attacker == "player" and g.stage == "defend":
+                    # Произошёл перевод – ИИ должен защищаться
+                    self.root.after(800, self._ai_move)
 
     def _take_cards(self):
         if not self.game: return
@@ -498,15 +642,11 @@ class DurakApp:
     def _ai_move(self):
         if not self.game or self.game.stage == "done":
             return
-        g = self.game
-        if g.attacker == "ai":
-            g.ai_turn()
-            self._render()
-            if g.stage == "defend" and g.attacker == "ai":
-                self.root.after(600, self._ai_move)
-        elif g.attacker == "player" and g.stage == "defend":
-            # AI needs to respond to player attack — not applicable
-            pass
+        self.game.ai_turn()  # ИИ делает ровно одно действие (атака/защита)
+        self._render()
+        # Если после этого ход опять принадлежит ИИ — продолжаем через паузу
+        if self.game.attacker == "ai" and self.game.stage == "attack":
+            self.root.after(600, self._ai_move)
 
     def _clear(self):
         for w in self.root.winfo_children():
