@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Eva</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: transparent; overflow: hidden; width: 100vw; height: 100vh; }
+  canvas { display: block; }
+
+  #status {
+    position: fixed;
+    bottom: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-family: 'Consolas', monospace;
+    font-size: 11px;
+    color: #00c8ff;
+    letter-spacing: 3px;
+    padding: 4px 16px;
+    border: 1px solid rgba(0,68,102,0.6);
+    background: rgba(8,12,16,0.5);
+    border-radius: 12px;
+    pointer-events: none;
+    opacity: 0.85;
+    backdrop-filter: blur(4px);
+  }
+
+  #dot {
+    display: inline-block;
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: #00ff88;
+    margin-right: 6px;
+    vertical-align: middle;
+    animation: pulse 2s infinite;
+  }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.3; }
+  }
+
+  #model-switcher {
+    position: fixed;
+    top: 10px;
+    right: 10px;
+    display: flex;
+    gap: 6px;
+    flex-direction: column;
+  }
+
+  .mbtn {
+    font-family: 'Consolas', monospace;
+    font-size: 9px;
+    color: #00c8ff;
+    background: rgba(8,12,16,0.8);
+    border: 1px solid #004466;
+    border-radius: 6px;
+    padding: 4px 8px;
+    cursor: pointer;
+    letter-spacing: 1px;
+    transition: all 0.2s;
+  }
+  .mbtn:hover { border-color: #00c8ff; background: rgba(0,200,255,0.1); }
+  .mbtn.active { border-color: #00c8ff; color: white; }
+
+  #loading {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 16px;
+    background: #080c10;
+    z-index: 100;
+  }
+  #loading-text {
+    font-family: 'Consolas', monospace;
+    color: #00c8ff;
+    font-size: 13px;
+    letter-spacing: 3px;
+  }
+  #loading-bar-wrap {
+    width: 160px;
+    height: 2px;
+    background: #0f2535;
+    border-radius: 2px;
+  }
+  #loading-bar {
+    height: 100%;
+    background: #00c8ff;
+    width: 0%;
+    transition: width 0.3s;
+    border-radius: 2px;
+  }
+</style>
+</head>
+<body>
+
+<div id="loading">
+  <div id="loading-text">LOADING EVA</div>
+  <div id="loading-bar-wrap"><div id="loading-bar"></div></div>
+</div>
+
+<div id="status"><span id="dot"></span><span id="state-text">ONLINE</span></div>
+
+<!--<div id="model-switcher">
+  <button class="mbtn active" onclick="switchModel('eva1')">EVA 1</button>
+  <button class="mbtn" onclick="switchModel('eva2')">EVA 2</button>
+  <button class="mbtn" onclick="switchModel('jarvis')">JARVIS</button>
+</div>-->
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.163.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.163.0/examples/jsm/",
+    "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@2.1.2/lib/three-vrm.module.js"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+
+// ─── Scene setup ──────────────────────────────────────────────────
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+// Transparent background
+renderer.setClearColor(0x000000, 0);
+renderer.setPixelRatio(window.devicePixelRatio);
+
+// Fog for depth
+// No fog for transparent bg
+
+const camera = new THREE.PerspectiveCamera(30, window.innerWidth / window.innerHeight, 0.01, 100);
+camera.position.set(0, 0.85, 6);
+camera.lookAt(0, 0.9, 0);
+
+// Controls
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.9, 0);
+controls.enableDamping = true;
+controls.dampingFactor = 0.05;
+controls.minDistance = 1;
+controls.maxDistance = 6;
+controls.maxPolarAngle = Math.PI * 0.85;
+controls.update();
+
+// ─── Lighting ─────────────────────────────────────────────────────
+// Ambient
+const ambient = new THREE.AmbientLight(0x223344, 2.0);
+scene.add(ambient);
+
+// Main directional light (soft)
+const dirLight = new THREE.DirectionalLight(0xaaddff, 1.8);
+dirLight.position.set(1, 3, 2);
+dirLight.castShadow = true;
+scene.add(dirLight);
+
+// Cyan rim light (sci-fi feel)
+const rimLight = new THREE.PointLight(0x00c8ff, 3, 6);
+rimLight.position.set(-2, 2, -1);
+scene.add(rimLight);
+
+// Warm fill
+const fillLight = new THREE.PointLight(0x8866aa, 1.5, 8);
+fillLight.position.set(2, 1, 1);
+scene.add(fillLight);
+
+// Ground glow
+const groundLight = new THREE.PointLight(0x004466, 2, 3);
+groundLight.position.set(0, -0.5, 0.5);
+scene.add(groundLight);
+
+// ─── Floor grid ───────────────────────────────────────────────────
+//const gridHelper = new THREE.GridHelper(6, 20, 0x0f2535, 0x0a1a28);
+//gridHelper.position.y = 0;
+//scene.add(gridHelper);
+
+
+
+// ─── Particle system ──────────────────────────────────────────────
+const particleCount = 120;
+const particleGeo = new THREE.BufferGeometry();
+const positions = new Float32Array(particleCount * 3);
+const velocities = [];
+
+for (let i = 0; i < particleCount; i++) {
+  positions[i*3]   = (Math.random() - 0.5) * 4;
+  positions[i*3+1] = Math.random() * 3;
+  positions[i*3+2] = (Math.random() - 0.5) * 4;
+  velocities.push({
+    x: (Math.random() - 0.5) * 0.002,
+    y: Math.random() * 0.003 + 0.001,
+    z: (Math.random() - 0.5) * 0.002,
+  });
+}
+
+particleGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+const particleMat = new THREE.PointsMaterial({
+  color: 0x00c8ff, size: 0.015, transparent: true, opacity: 0.5
+});
+const particles = new THREE.Points(particleGeo, particleMat);
+scene.add(particles);
+
+// ─── VRM loader ───────────────────────────────────────────────────
+const loader = new GLTFLoader();
+loader.register(parser => new VRMLoaderPlugin(parser));
+
+let currentVRM = null;
+let currentState = 'idle';
+let clock = new THREE.Clock();
+let blinkTimer = Math.random() * 3 + 1;
+let isBlinking = false;
+let blinkProgress = 0;
+
+// Model paths — relative to HTML file location
+const MODEL_PATHS = {
+  eva1: 'eva1.vrm',
+  eva2: 'eva2.vrm',
+  jarvis: 'jarvis.vrm',
+};
+let activeModel = 'eva1';
+
+function setLoadingProgress(pct) {
+  document.getElementById('loading-bar').style.width = pct + '%';
+}
+
+async function loadVRM(name) {
+  const path = MODEL_PATHS[name];
+  if (!path) return;
+
+  // Remove existing
+  if (currentVRM) {
+    scene.remove(currentVRM.scene);
+    VRMUtils.deepDispose(currentVRM.scene);
+    currentVRM = null;
+  }
+
+  document.getElementById('loading').style.display = 'flex';
+  setLoadingProgress(0);
+
+  return new Promise((resolve, reject) => {
+    loader.load(
+      path,
+      (gltf) => {
+        const vrm = gltf.userData.vrm;
+        currentVRM = vrm;
+
+        VRMUtils.removeUnnecessaryVertices(gltf.scene);
+        VRMUtils.removeUnnecessaryJoints(gltf.scene);
+
+        vrm.scene.rotation.y = Math.PI;
+        vrm.scene.position.y = 0.5;
+        scene.add(vrm.scene);
+
+        setLoadingProgress(100);
+        setTimeout(() => {
+          document.getElementById('loading').style.display = 'none';
+        }, 400);
+
+        resolve(vrm);
+      },
+      (progress) => {
+        if (progress.total > 0) {
+          setLoadingProgress(Math.round(progress.loaded / progress.total * 95));
+        }
+      },
+      reject
+    );
+  });
+}
+
+// ─── Animation state ──────────────────────────────────────────────
+let stateTime = 0;
+let mouthOpen = 0;
+let targetMouthOpen = 0;
+let thinkingOrb = null;
+let prevState = 'idle';
+let transitionTime = 0;
+const TRANSITION_SPEED = 2.5; // seconds to blend between states
+
+// Thinking orb
+function createThinkingOrb() {
+  if (thinkingOrb) return;
+  const geo = new THREE.SphereGeometry(0.04, 8, 8);
+  const mat = new THREE.MeshBasicMaterial({ color: 0x00c8ff });
+  thinkingOrb = new THREE.Group();
+  for (let i = 0; i < 3; i++) {
+    const m = new THREE.Mesh(geo, mat);
+    thinkingOrb.add(m);
+  }
+  scene.add(thinkingOrb);
+}
+
+function removeThinkingOrb() {
+  if (thinkingOrb) {
+    scene.remove(thinkingOrb);
+    thinkingOrb = null;
+  }
+}
+
+// ─── State setters (called from Python via pywebview) ─────────────
+window.setIdle = function() {
+  currentState = 'idle';
+  removeThinkingOrb();
+  document.getElementById('state-text').textContent = 'ONLINE';
+  document.getElementById('dot').style.background = '#00ff88';
+  document.getElementById('dot').style.animation = 'pulse 2s infinite';
+};
+
+window.setSpeaking = function() {
+  currentState = 'speaking';
+  removeThinkingOrb();
+  document.getElementById('state-text').textContent = 'SPEAKING';
+  document.getElementById('dot').style.background = '#00c8ff';
+  document.getElementById('dot').style.animation = 'none';
+  document.getElementById('dot').style.opacity = '1';
+};
+
+window.setThinking = function() {
+  currentState = 'thinking';
+  createThinkingOrb();
+  document.getElementById('state-text').textContent = 'THINKING';
+  document.getElementById('dot').style.background = '#ffaa00';
+  document.getElementById('dot').style.animation = 'pulse 0.5s infinite';
+};
+
+window.switchModel = function(name) {
+  if (name === activeModel) return;
+  activeModel = name;
+  document.querySelectorAll('.mbtn').forEach((b, i) => {
+    b.classList.toggle('active', ['eva1','eva2','jarvis'][i] === name);
+  });
+  loadVRM(name);
+};
+
+// Also expose globally for buttons
+window.switchModel = window.switchModel;
+
+// ─── Set initial idle pose ────────────────────────────────────────
+// Base pose values (calibrated from debug tool)
+const BASE_POSE = {
+  hips:          {x: 0.000, y: 3.140, z: 0.000},
+  leftUpperArm:  {x: 0.000, y: 0.000, z: -1.390},
+  rightUpperArm: {x: 0.000, y: 0.000, z: 1.390},
+};
+
+function setIdlePose(vrm) {
+  if (!vrm) return;
+  const h = vrm.humanoid;
+  if (!h) return;
+
+  const set = (name, rx, ry, rz) => {
+    const bone = h.getNormalizedBoneNode(name);
+    if (bone) {
+      bone.rotation.x = rx || 0;
+      bone.rotation.y = ry || 0;
+      bone.rotation.z = rz || 0;
+    }
+  };
+
+  // Calibrated base pose
+  set('hips',          0.000, 3.140, 0.000);
+  set('leftUpperArm',  0.000, 0.000, -1.390);
+  set('rightUpperArm', 0.000, 0.000,  1.390);
+
+  // Natural arm bend
+  set('leftLowerArm',  0, 0,  0.1);
+  set('rightLowerArm', 0, 0, -0.1);
+
+  // Head slightly forward
+  set('head', 0.05, 0, 0);
+  set('neck', 0.02, 0, 0);
+}
+
+// ─── Noise function (smoother than sin) ───────────────────────────
+function noise(t, freq, phase) {
+  return Math.sin(t * freq + phase) * 0.6 +
+         Math.sin(t * freq * 2.1 + phase * 1.3) * 0.3 +
+         Math.sin(t * freq * 0.5 + phase * 0.7) * 0.1;
+}
+
+// ─── Smooth lerp helper ───────────────────────────────────────────
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+// ─── Eye look target ─────────────────────────────────────────────
+let eyeTargetX = 0, eyeTargetY = 0;
+let eyeCurrentX = 0, eyeCurrentY = 0;
+let eyeChangeTimer = 0;
+
+// ─── Weight shift state ───────────────────────────────────────────
+let weightPhase = Math.random() * Math.PI * 2;
+
+// ─── Animation loop ───────────────────────────────────────────────
+function animate() {
+  requestAnimationFrame(animate);
+
+  const delta = Math.min(clock.getDelta(), 0.05);
+  stateTime += delta;
+
+  if (currentVRM) {
+    currentVRM.update(delta);
+
+    const get = (name) => currentVRM.humanoid?.getNormalizedBoneNode(name);
+    const hips      = get('hips');
+    const spine     = get('spine');
+    const chest     = get('chest');
+    const neck      = get('neck');
+    const head      = get('head');
+    const leftArm   = get('leftUpperArm');
+    const rightArm  = get('rightUpperArm');
+    const leftFore  = get('leftLowerArm');
+    const rightFore = get('rightLowerArm');
+    const expr      = currentVRM.expressionManager;
+
+    const t = stateTime;
+
+    // ── IDLE ────────────────────────────────────────────────────
+    if (currentState === 'idle') {
+
+      // Breathing
+      const breathCycle = t * 0.28;
+      const breath = Math.sin(breathCycle) * 0.04;
+
+      if (chest) {
+        chest.rotation.x = breath;
+        chest.rotation.z = noise(t, 0.15, 0.0) * 0.02;
+      }
+      if (spine) {
+        spine.rotation.x = breath * 0.5;
+        spine.rotation.z = noise(t, 0.12, 1.0) * 0.015;
+      }
+
+      // Weight shift — clearly visible hip sway
+      weightPhase += delta * 0.4;
+      const weightShift = Math.sin(weightPhase) * 0.06;
+      const weightBob   = Math.abs(Math.sin(weightPhase)) * 0.012;
+      if (hips) {
+        hips.rotation.y = BASE_POSE.hips.y;
+        hips.rotation.z = weightShift;
+        hips.position.y = weightBob + Math.abs(breath) * 0.5;
+        hips.rotation.x = noise(t, 0.08, 2.0) * 0.015;
+      }
+
+      // Head — looks around naturally
+      eyeChangeTimer -= delta;
+      if (eyeChangeTimer <= 0) {
+        eyeTargetX = (Math.random() - 0.5) * 0.25;
+        eyeTargetY = (Math.random() - 0.5) * 0.15;
+        eyeChangeTimer = Math.random() * 3 + 1.5;
+      }
+      eyeCurrentX = lerp(eyeCurrentX, eyeTargetX, delta * 2);
+      eyeCurrentY = lerp(eyeCurrentY, eyeTargetY, delta * 2);
+
+      if (head) {
+        head.rotation.y = eyeCurrentX + noise(t, 0.18, 3.0) * 0.04;
+        head.rotation.x = eyeCurrentY + noise(t, 0.14, 1.5) * 0.03 + breath * 0.5;
+        head.rotation.z = noise(t, 0.11, 4.0) * 0.025 - weightShift * 0.5;
+      }
+      if (neck) {
+        neck.rotation.y = eyeCurrentX * 0.5;
+        neck.rotation.x = eyeCurrentY * 0.4 + breath * 0.3;
+        neck.rotation.z = -weightShift * 0.4;
+      }
+
+      // Arms sway with hips
+      if (leftArm) {
+        leftArm.rotation.z = BASE_POSE.leftUpperArm.z + weightShift * 0.5;
+        leftArm.rotation.x = noise(t, 0.2, 5.0) * 0.03;
+      }
+      if (rightArm) {
+        rightArm.rotation.z = BASE_POSE.rightUpperArm.z - weightShift * 0.5;
+        rightArm.rotation.x = noise(t, 0.2, 6.0) * 0.03;
+      }
+      if (leftFore)  leftFore.rotation.z = noise(t, 0.15, 7.0) * 0.04;
+      if (rightFore) rightFore.rotation.z = noise(t, 0.15, 8.0) * 0.04;
+
+      targetMouthOpen = 0;
+
+    // ── THINKING ────────────────────────────────────────────────
+    } else if (currentState === 'thinking') {
+
+      // Lean forward slightly, tilt head
+      if (spine) spine.rotation.x = lerp(spine.rotation.x, 0.04, delta * 2);
+      if (chest) chest.rotation.x = lerp(chest.rotation.x, 0.03, delta * 2);
+      if (hips) {
+        hips.rotation.y = BASE_POSE.hips.y;
+        hips.position.y = noise(t, 0.3, 0) * 0.003;
+      }
+      if (head) {
+        head.rotation.x = lerp(head.rotation.x, 0.12, delta * 1.5);
+        head.rotation.y = noise(t, 0.25, 1.0) * 0.08;
+        head.rotation.z = noise(t, 0.2, 2.0) * 0.04;
+      }
+      if (neck) {
+        neck.rotation.x = lerp(neck.rotation.x, 0.06, delta * 1.5);
+        neck.rotation.z = noise(t, 0.18, 3.0) * 0.03;
+      }
+
+      // Right arm — hand near chin (thinking pose)
+      if (rightArm) {
+        rightArm.rotation.z = lerp(rightArm.rotation.z, BASE_POSE.rightUpperArm.z - 0.85, delta * 2);
+        rightArm.rotation.x = lerp(rightArm.rotation.x, 0.35, delta * 2);
+        rightArm.rotation.y = noise(t, 0.2, 4.0) * 0.04;
+      }
+      if (rightFore) {
+        rightFore.rotation.z = lerp(rightFore.rotation.z, -0.6, delta * 2);
+        rightFore.rotation.x = lerp(rightFore.rotation.x, 0.8, delta * 2);
+      }
+      if (leftArm) {
+        leftArm.rotation.z = lerp(leftArm.rotation.z, BASE_POSE.leftUpperArm.z + 0.15, delta * 2);
+        leftArm.rotation.x = noise(t, 0.15, 5.0) * 0.015;
+      }
+
+      // Orb
+      if (thinkingOrb && head) {
+        const headPos = new THREE.Vector3();
+        head.getWorldPosition(headPos);
+        thinkingOrb.position.set(headPos.x + 0.28, headPos.y + 0.08, headPos.z);
+        thinkingOrb.children.forEach((m, i) => {
+          const a = t * 3 + (i * Math.PI * 2 / 3);
+          m.position.x = Math.cos(a) * 0.1;
+          m.position.y = Math.sin(a * 0.7) * 0.05;
+          m.position.z = Math.sin(a) * 0.05;
+          m.scale.setScalar(0.6 + Math.sin(a * 2) * 0.4);
+        });
+      }
+      targetMouthOpen = 0;
+
+    // ── SPEAKING ────────────────────────────────────────────────
+    } else if (currentState === 'speaking') {
+
+      // Natural talking mouth
+      const talkFast = Math.abs(Math.sin(t * 9.3)) * 0.5;
+      const talkSlow = Math.abs(Math.sin(t * 4.7)) * 0.35;
+      const talkMid  = Math.abs(Math.sin(t * 6.8 + 1.2)) * 0.15;
+      targetMouthOpen = talkFast + talkSlow + talkMid;
+
+      // Head nods and tilts while talking
+      if (head) {
+        head.rotation.x = 0.05 + Math.sin(t * 2.1) * 0.035;
+        head.rotation.y = noise(t, 0.8, 0) * 0.06;
+        head.rotation.z = noise(t, 0.6, 1) * 0.025;
+      }
+      if (neck) {
+        neck.rotation.x = 0.02 + Math.sin(t * 2.1) * 0.015;
+        neck.rotation.y = noise(t, 0.7, 2) * 0.03;
+      }
+      if (spine) spine.rotation.x = 0.02 + Math.sin(t * 1.5) * 0.01;
+      if (hips) {
+        hips.rotation.y = BASE_POSE.hips.y;
+        hips.rotation.z = Math.sin(t * 1.3) * 0.012;
+      }
+
+      // Gentle hand gestures
+      if (rightArm) {
+        rightArm.rotation.z = BASE_POSE.rightUpperArm.z + noise(t, 1.2, 0) * 0.18;
+        rightArm.rotation.x = Math.abs(Math.sin(t * 1.8)) * 0.2;
+        rightArm.rotation.y = noise(t, 0.9, 1) * 0.08;
+      }
+      if (rightFore) {
+        rightFore.rotation.z = noise(t, 1.0, 2) * 0.15;
+        rightFore.rotation.x = 0.1 + Math.abs(Math.sin(t * 1.5)) * 0.2;
+      }
+      if (leftArm) {
+        leftArm.rotation.z = BASE_POSE.leftUpperArm.z + noise(t, 1.0, 3) * 0.12;
+        leftArm.rotation.x = Math.abs(Math.sin(t * 1.6 + 1)) * 0.12;
+      }
+    }
+
+    // ── MOUTH smooth ────────────────────────────────────────────
+    mouthOpen = lerp(mouthOpen, Math.min(targetMouthOpen, 0.9), delta * 12);
+    if (expr) {
+      ['aa','Aa','a','A'].forEach(k => {
+        try { expr.setValue(k, mouthOpen); } catch(e) {}
+      });
+    }
+
+    // ── BLINK ────────────────────────────────────────────────────
+    blinkTimer -= delta;
+    if (blinkTimer <= 0 && !isBlinking) {
+      // Sometimes double blink
+      isBlinking = true;
+      blinkProgress = 0;
+      blinkTimer = Math.random() * 3.5 + 1.5;
+    }
+    if (isBlinking) {
+      blinkProgress += delta * 10;
+      const blinkVal = blinkProgress < Math.PI ? Math.sin(blinkProgress) : 0;
+      const clamped = Math.min(1, blinkVal);
+      if (expr) {
+        ['blink','Blink','blinkLeft','blinkRight','BlinkLeft','BlinkRight'].forEach(k => {
+          try { expr.setValue(k, clamped); } catch(e) {}
+        });
+      }
+      if (blinkProgress >= Math.PI) {
+        isBlinking = false;
+        if (expr) {
+          ['blink','Blink','blinkLeft','blinkRight','BlinkLeft','BlinkRight'].forEach(k => {
+            try { expr.setValue(k, 0); } catch(e) {}
+          });
+        }
+      }
+    }
+  }
+
+  // Particles float up
+  const pos = particles.geometry.attributes.position;
+  for (let i = 0; i < particleCount; i++) {
+    pos.array[i*3+1] += velocities[i].y;
+    pos.array[i*3]   += velocities[i].x;
+    pos.array[i*3+2] += velocities[i].z;
+    if (pos.array[i*3+1] > 3.5) {
+      pos.array[i*3+1] = 0;
+      pos.array[i*3]   = (Math.random() - 0.5) * 4;
+      pos.array[i*3+2] = (Math.random() - 0.5) * 4;
+    }
+  }
+  pos.needsUpdate = true;
+
+  // Rim light pulse
+  rimLight.intensity = 2.5 + Math.sin(Date.now() * 0.001) * 0.5;
+
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+// ─── Resize ───────────────────────────────────────────────────────
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ─── Init ─────────────────────────────────────────────────────────
+loadVRM('eva1').then(() => {
+  animate();
+}).catch(err => {
+  document.getElementById('loading-text').textContent = 'ERROR: ' + err.message;
+  console.error(err);
+});
+
+</script>
+</body>
+</html>
